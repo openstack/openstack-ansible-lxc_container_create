@@ -1,0 +1,42 @@
+---
+dependency:
+  name: galaxy
+  enabled: false
+
+driver:
+  name: docker
+
+platforms:
+  - name: "lxc_container_create-${MOLECULE_SCENARIO_NAME}"
+    image: "${DOCKER_REGISTRY:-quay.io/gotmax23}/${DOCKER_IMAGE_TAG:-debian-systemd:trixie}"
+    command: ${DOCKER_COMMAND:-""}
+    pre_build_image: true
+    privileged: true
+    volumes:
+      - /var/lib/lxc
+    groups:
+      - lxc_container_create
+      - lxc_hosts
+    networks:
+      - name: internal
+
+provisioner:
+  name: ansible
+  lint:
+    name: ansible-lint
+  playbooks:
+    prepare: ../../tests/prepare.yml
+    converge: ../../tests/test.yml
+    side_effect: ../../tests/side_effect.yml
+    verify: ../../tests/verify.yml
+  inventory:
+    links:
+      inventory: ../../tests/inventory.yml
+      group_vars: ../../tests/group_vars/
+
+  config_options:
+    defaults:
+      inject_facts_as_vars: false
+
+scenario:
+  name: default

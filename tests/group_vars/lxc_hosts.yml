@@ -1,0 +1,2 @@
+---
+lxc_hosts_apparmor_profile: unconfined

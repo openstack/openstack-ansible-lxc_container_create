@@ -1,7 +1,8 @@
 ---
+# Create the required containers, each hosted on {{ physical_host }}
 - name: Create container(s)
-  hosts: all_containers
+  hosts: lxc_hosts
   gather_facts: false
-  user: root
+  remote_user: root
   roles:
-    - { role: "lxc_container_create" }
+    - role: lxc_container_create

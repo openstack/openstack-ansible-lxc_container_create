@@ -16,6 +16,7 @@
 - project:
     templates:
       - openstack-ansible-linters-jobs
+      - openstack-ansible-molecule
       - openstack-ansible-deploy-hosts_lxc-jobs
       - openstack-ansible-upgrade-infra_lxc-jobs
       - check-requirements

@@ -1,0 +1,17 @@
+---
+all:
+  children:
+    lxc_containers:
+      hosts:
+        container1:
+          lxc_container_backing_store: dir
+          lxc_container_commands: "touch /etc/custom_setup_complete"
+        container2:
+          lxc_container_backing_store: overlayfs
+          lxc_container_networks:
+            lxcbr0_address:
+              bridge: lxcbr0
+              bridge_type: linuxbridge
+              interface: eth0
+              type: veth
+              mtu: "1450"

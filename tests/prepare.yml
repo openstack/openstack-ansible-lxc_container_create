@@ -1,0 +1,96 @@
+# Copyright 2025, Cleura AB.
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+- name: Generate a localhost SSH keypair
+  hosts: localhost
+  tasks:
+    - name: Generate an OpenSSH keypair
+      community.crypto.openssh_keypair:
+        path: ~/.ssh/molecule
+      register: keypair
+
+- name: Prepare
+  hosts: lxc_hosts
+  vars:
+    sshd_package_name:
+      debian: openssh-server
+      redhat: openssh-server
+    sshd_service_name:
+      debian: ssh
+      redhat: sshd
+    apparmor_package_name:
+      debian: apparmor
+      redhat: ''
+    iproute_package_name:
+      redhat: iproute
+      debian: iproute2
+    iputils_package_name:
+      redhat: iputils
+      debian: iputils-ping
+    install_packages:
+      - "{{ sshd_package_name[ansible_facts['os_family'] | lower] }}"
+      - "{{ apparmor_package_name[ansible_facts['os_family'] | lower] }}"
+      - "{{ iproute_package_name[ansible_facts['os_family'] | lower] }}"
+      - "{{ iputils_package_name[ansible_facts['os_family'] | lower] }}"
+  tasks:
+    - name: Include scenario variables
+      ansible.builtin.include_vars:
+        file: "vars-{{ lookup('env', 'MOLECULE_SCENARIO_NAME') | default('default') }}.yml"
+
+    - name: Install required packages
+      ansible.builtin.package:
+        name: "{{ install_packages | select() }}"
+        update_cache: "{{ (ansible_facts['os_family'] | lower == 'debian') | ternary(true, omit) }}"
+
+    - name: Ensure required services are running
+      ansible.builtin.systemd:
+        name: "{{ item }}"
+        state: started
+        enabled: true
+        masked: false
+      with_items:
+        - "{{ sshd_service_name[ansible_facts['os_family'] | lower] }}"
+
+    - name: Set authorized key taken from file
+      ansible.posix.authorized_key:
+        user: root
+        state: present
+        key: "{{ lookup('file', '~/.ssh/molecule.pub') }}"
+
+    - name: Include lxc_hosts role
+      ansible.builtin.include_role:
+        name: 'lxc_hosts'
+
+    - name: Find rootfs of created base containers
+      ansible.builtin.find:
+        paths: /var/lib/lxc
+        file_type: directory
+        recurse: false
+      register: _base_lxc_containers
+      when:
+        - ansible_facts['os_family'] | lower == 'debian'
+
+    # NOTE: In nested containerized testing (Docker + LXC with unconfined profile),
+    # binaries executed inside the container that match host AppArmor profile paths
+    # (such as unix_chkpwd) transition to the host's profiles. On OverlayFS, this
+    # triggers 'failed to attach disconnected' AppArmor denials.
+    # pam_rootok allows root lxc-attach sessions (used by openstack.osa.ssh)
+    # to succeed without invoking unix_chkpwd for account expiry.
+    - name: Ensure pam_rootok is sufficient for account in su on base container
+      ansible.builtin.lineinfile:
+        path: "{{ item.path }}/rootfs/etc/pam.d/su"
+        insertbefore: "^@include common-account"
+        line: "account sufficient pam_rootok.so"
+      loop: "{{ _base_lxc_containers.files | default([]) }}"
+      when:
+        - ansible_facts['os_family'] | lower == 'debian'

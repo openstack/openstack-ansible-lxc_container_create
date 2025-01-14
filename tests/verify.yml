@@ -1,0 +1,239 @@
+---
+# Copyright 2026, Cleura AB.
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+- name: Create ssh based ansible group for the container hosts
+  hosts: lxc_hosts
+  gather_facts: true
+  tasks:
+    - name: Add hosts to new group
+      ansible.builtin.add_host:
+        name: "{{ ansible_facts['default_ipv4'].address }}"
+        groups: lxc_container_create_ssh
+      changed_when: false
+
+- name: Verify LXC containers from the host
+  hosts: lxc_container_create_ssh
+  remote_user: root
+  vars:
+    ansible_ssh_private_key_file: '~/.ssh/molecule'
+    ansible_connection: openstack.osa.ssh
+  tasks:
+    - name: List running LXC containers
+      ansible.builtin.command: lxc-ls -1 --fancy --fancy-format name,state,ipv4 --running
+      register: _lxc_ls
+      changed_when: false
+
+    - name: Display running containers
+      ansible.builtin.debug:
+        var: _lxc_ls.stdout_lines
+
+    - name: Verify that all containers are running with an IP address
+      ansible.builtin.assert:
+        that:
+          - _lxc_ls.stdout is search(item ~ '\\s+RUNNING\\s+10\\.')
+        fail_msg: "Container {{ item }} is not running or did not obtain an IP address"
+      loop: "{{ groups['lxc_containers'] }}"
+
+    - name: Verify container rootfs configuration matches backing store
+      ansible.builtin.command: "grep '^lxc.rootfs.path' /var/lib/lxc/{{ item }}/config"
+      register: _rootfs_config
+      changed_when: false
+      loop: "{{ groups['lxc_containers'] }}"
+
+    - name: Assert rootfs configuration matches backing store
+      ansible.builtin.assert:
+        that:
+          - (hostvars[item.item]['lxc_container_backing_store'] | default('dir') == 'dir' and
+            ('dir:' in item.stdout or ':' not in item.stdout.split('=', 1)[1])) or
+            (hostvars[item.item]['lxc_container_backing_store'] | default('dir') == 'overlayfs' and
+            ('overlay:' in item.stdout or 'overlayfs:' in item.stdout)) or
+            (hostvars[item.item]['lxc_container_backing_store'] | default('dir') == 'btrfs' and 'btrfs:' in item.stdout) or
+            (hostvars[item.item]['lxc_container_backing_store'] | default('dir') == 'lvm' and 'lvm:' in item.stdout)
+        fail_msg: "Container {{ item.item }} rootfs config does not match backing store: {{ item.stdout }}"
+      loop: "{{ _rootfs_config.results }}"
+
+    - name: Verify bind mount entry exists in container configuration
+      ansible.builtin.command: "grep 'lxc.mount.entry = /openstack/backup/{{ item }}' /var/lib/lxc/{{ item }}/config"
+      changed_when: false
+      loop: "{{ groups['lxc_containers'] }}"
+
+    - name: Verify custom MTU in container2 network config on host
+      ansible.builtin.command: grep 'lxc.net.0.mtu = 1450' /var/lib/lxc/container2/eth0.ini
+      changed_when: false
+
+- name: Verify functionality inside the containers
+  hosts: lxc_containers
+  gather_facts: false
+  remote_user: root
+  tasks:
+    - name: Clear cached facts to ensure fresh evaluation
+      ansible.builtin.meta: clear_facts
+
+    - name: Gather fresh facts inside the containers
+      ansible.builtin.setup:
+
+    - name: Verify hostname matches inventory_hostname
+      ansible.builtin.assert:
+        that:
+          - "ansible_facts['hostname'] == inventory_hostname"
+        fail_msg: "Container hostname '{{ ansible_facts['hostname'] }}' does not match '{{ inventory_hostname }}'"
+
+    - name: Read /etc/hosts
+      ansible.builtin.slurp:
+        src: /etc/hosts
+      register: _hosts_file
+
+    - name: Verify /etc/hosts contains localhost entry
+      ansible.builtin.assert:
+        that:
+          - "'127.0.0.1 localhost' in (_hosts_file.content | b64decode)"
+        fail_msg: "/etc/hosts does not contain localhost entry"
+
+    - name: Assert container distro matches host distro
+      ansible.builtin.assert:
+        that:
+          - "ansible_facts['distribution'] | lower == hostvars[physical_host]['ansible_facts']['distribution'] | lower"
+        fail_msg: "Container distro does not match host distro"
+
+    - name: Read /etc/ansible/facts.d/openstack_ansible.fact
+      ansible.builtin.slurp:
+        src: /etc/ansible/facts.d/openstack_ansible.fact
+      register: _osa_fact
+
+    - name: Verify openstack_ansible fact contents
+      ansible.builtin.assert:
+        that:
+          - "'[lxc]' in (_osa_fact.content | b64decode)"
+          - "'variant = default' in (_osa_fact.content | b64decode)"
+        fail_msg: "/etc/ansible/facts.d/openstack_ansible.fact does not contain expected variant"
+
+    - name: Verify custom setup command executed on container1
+      ansible.builtin.stat:
+        path: /etc/custom_setup_complete
+      register: _custom_setup_stat
+      failed_when: not _custom_setup_stat.stat.exists
+      when: inventory_hostname == 'container1'
+
+    - name: Verify interface MTU inside container2
+      ansible.builtin.assert:
+        that:
+          - "ansible_facts['eth0']['mtu'] == 1450"
+        fail_msg: "Container2 eth0 MTU is {{ ansible_facts['eth0']['mtu'] }}, expected 1450"
+      when: inventory_hostname == 'container2'
+
+    - name: Check bind mounted directory exists inside container
+      ansible.builtin.stat:
+        path: /var/backup
+      register: _backup_stat
+      failed_when: not _backup_stat.stat.exists or not _backup_stat.stat.isdir
+
+    - name: Read /etc/environment
+      ansible.builtin.slurp:
+        src: /etc/environment
+      register: _env_file
+
+    - name: Verify /etc/environment content
+      ansible.builtin.assert:
+        that:
+          - "'Managed by OpenStack-Ansible' in (_env_file.content | b64decode)"
+          - "'TEST_ENV=test_value' in (_env_file.content | b64decode)"
+        fail_msg: "/etc/environment does not contain the expected OpenStack-Ansible marker or variables"
+      when: global_environment_variables is defined
+
+    - name: Test network connectivity to the host bridge gateway
+      ansible.builtin.wait_for:
+        host: 10.0.3.1
+        port: 53
+        timeout: 5
+
+    - name: Apply sysctl setting inside container
+      ansible.posix.sysctl:
+        name: net.ipv4.ip_nonlocal_bind
+        value: "1"
+        sysctl_set: true
+        state: present
+
+- name: Verify persistence across container restart
+  hosts: lxc_container_create_ssh
+  remote_user: root
+  vars:
+    ansible_ssh_private_key_file: '~/.ssh/molecule'
+    ansible_connection: openstack.osa.ssh
+  tasks:
+    - name: Reboot container to test lifecycle
+      ansible.builtin.command: "lxc-stop -n {{ groups['lxc_containers'][0] }} -r"
+      changed_when: true
+
+    - name: Wait for container to return to RUNNING state
+      ansible.builtin.command: "lxc-info -n {{ groups['lxc_containers'][0] }} -s"
+      register: _reboot_status
+      until: "'RUNNING' in _reboot_status.stdout"
+      retries: 20
+      delay: 2
+      changed_when: false
+
+- name: Verify sysctl persistence and journal linking
+  hosts: lxc_containers
+  gather_facts: false
+  remote_user: root
+  tasks:
+    - name: Check sysctl persisted after container reboot
+      ansible.builtin.command: sysctl -n net.ipv4.ip_nonlocal_bind
+      register: _sysctl_val
+      changed_when: false
+      failed_when: _sysctl_val.stdout.strip() != '1'
+      when: inventory_hostname == groups['lxc_containers'][0]
+
+    - name: Retrieve machine-id
+      ansible.builtin.command: cat /etc/machine-id
+      register: _machine_id
+      changed_when: false
+
+    - name: Stat journal directory on physical host
+      ansible.builtin.stat:
+        path: "/var/log/journal/{{ _machine_id.stdout.strip() }}"
+      register: _journal_dir
+      delegate_to: "{{ physical_host }}"
+      failed_when: not _journal_dir.stat.exists or not _journal_dir.stat.isdir
+
+- name: Test container re-creation (lxc_container_recreate)
+  hosts: container1
+  gather_facts: false
+  remote_user: root
+  tasks:
+    - name: Drop sentinel file in container1 before recreate
+      ansible.builtin.file:
+        path: /etc/recreate_sentinel
+        state: touch
+        mode: '0644'
+
+- name: Recreate container1 using lxc_container_recreate
+  hosts: container1
+  gather_facts: false
+  remote_user: root
+  vars:
+    lxc_container_recreate: true
+  roles:
+    - role: lxc_container_create
+
+- name: Verify container1 was cleanly recreated
+  hosts: container1
+  gather_facts: false
+  remote_user: root
+  tasks:
+    - name: Check sentinel file no longer exists in container1
+      ansible.builtin.stat:
+        path: /etc/recreate_sentinel
+      register: _sentinel_stat
+      failed_when: _sentinel_stat.stat.exists

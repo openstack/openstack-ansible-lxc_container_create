@@ -12,21 +12,36 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+# This group creation play is only required in molecule tests
+# where the physical hosts are actually docker containers and
+# we need to switch to use the openstack-ansible ssh connection
+# plugin rather than the molecule configured docker connection
+# plugin.
 
-# Create a zfs backend
-- import_playbook: test-create-zfs-dev.yml
+- name: Create ssh based ansible group for the container hosts
+  hosts: lxc_hosts
+  gather_facts: true
+  tasks:
+    - name: Add hosts to new group
+      ansible.builtin.add_host:
+        name: "{{ ansible_facts['default_ipv4'].address }}"
+        groups: lxc_container_create_ssh
+      changed_when: false
 
-# Create a btrfs backend
-- import_playbook: test-create-btrfs-dev.yml
+# The lxc_container_create role needs facts about the lxc container
+# hosts, such as theur architecture
+- name: Gather facts from container hosts
+  hosts: lxc_container_create_ssh
+  remote_user: root
+  vars:
+    ansible_ssh_private_key_file: '~/.ssh/molecule'
+    ansible_connection: openstack.osa.ssh
+  gather_facts: true
 
-# Prepare the user ssh keys
-- import_playbook: common/test-prepare-keys.yml
-
-# Prepare the host
-- import_playbook: common/test-prepare-host.yml
-
-# Create the containers
-- import_playbook: test-containers-create.yml
-
-# Test container creation
-- import_playbook: test-containers-functional.yml
+# Create the required containers, each hosted on {{ physical_host }}
+- name: Create container(s)
+  hosts: lxc_containers
+  gather_facts: false
+  remote_user: root
+  roles:
+    - role: lxc_container_create

@@ -98,9 +98,8 @@ _lxc_container_systemd_services: |
   }) %}
   {% set _ = systemd_services.append({
     'service_name': 'systemd-hostnamed',
-    'state': 'started',
-    'enabled': True,
     'systemd_overrides_only': True,
+    'load': False,
     'systemd_overrides': {
       'Service': {
         'PrivateNetwork': 'no',

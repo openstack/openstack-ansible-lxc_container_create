@@ -1,0 +1,2 @@
+---
+lxc_container_backing_store: overlayfs

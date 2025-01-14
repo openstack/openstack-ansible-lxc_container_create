@@ -19,6 +19,7 @@
 - name: Check if container exists
   ansible.builtin.command: "lxc-info -n {{ inventory_hostname }}"
   failed_when: false
+  changed_when: false
   delegate_to: "{{ physical_host }}"
   register: lxc_container_info
   tags:
